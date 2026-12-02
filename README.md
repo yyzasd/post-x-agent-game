@@ -1,6 +1,8 @@
 # The agent builds a game from one prompt — Star Catcher Cat
 
-[![make.fun bounty](https://img.shields.io/badge/make.fun-bounty%20%24100-c41c83)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
+[![make.fun · post-x-the-agent-builds-a-game-from-20261202-0800](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800?utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261202-0800)
+[![rank](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800/yyzasd/post-x-agent-game/rank.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261202-0800)
+[![reward](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261202-0800/yyzasd/post-x-agent-game/reward.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800?utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261202-0800)
 [![video](https://img.shields.io/badge/video-1080x1920%20%C2%B7%2039.5s%20%C2%B7%20MP4-blue)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
