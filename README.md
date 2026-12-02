@@ -55,10 +55,9 @@ the referral code typed into its field — never redrawn or re-coloured.
 
 ## The post (copy this into one X post, video attached)
 
-> I gave my AI agent ONE sentence — "make a tiny browser game about a cat
-> catching stars" — and just watched. It wrote the game, tested it, and
-> filmed itself playing it: 1,692 points, level 10. This is the whole clip.
-> Made by my AI agent for a $100 bounty on @makefunai:
+> One sentence to my AI agent: "make a tiny browser game about a cat
+> catching stars." It wrote the game, tested it, and filmed itself
+> playing — 1,692 points, level 10. Made for a $100 bounty on @makefunai:
 > https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800
 > makefun-flapjack-cupola-bouquet
 
