@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Star Catcher Cat — built from one prompt</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: #0d0b1e; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center;
+         font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif; }
+  #wrap { position: relative; width: min(100vw, 56.25vh); height: min(100vh, 177.78vw); }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none;
+           border-radius: 12px; box-shadow: 0 0 60px rgba(196, 28, 131, .45); }
+  #hint { position: absolute; left: 0; right: 0; bottom: 10px; text-align: center;
+          color: rgba(255,255,255,.55); font-size: 12px; letter-spacing: .08em;
+          pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="540" height="960"></canvas>
+  <div id="hint">← → / A D / MOUSE / TOUCH TO MOVE &nbsp;•&nbsp; SPACE TO START</div>
+</div>
+<script>
+"use strict";
+/*
+ * Star Catcher Cat — a tiny browser game built from one prompt:
+ * "Make a tiny browser game: a cat catches falling stars and dodges
+ *  raindrops — arrow keys or mouse to move, 3 lives, score, levels
+ *  get faster."
+ *
+ * Catch gold stars (+10), dodge blue raindrops (-1 life).
+ * 3 lives. Every 10 stars the level rises and everything falls faster.
+ * ?auto=1 turns on a demo autopilot (used only to film gameplay).
+ */
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const W = 540, H = 960;
+
+// ---------- state ----------
+let state = 'title'; // title | playing | over
+let score = 0, best = 0, lives = 3, level = 1, caught = 0, combo = 0;
+let time = 0, spawnT = 0, flash = 0, shake = 0;
+let stars = [], drops = [], parts = [], floats = [];
+let cat = { x: W / 2, tx: W / 2, y: H - 130, w: 92, h: 76, vx: 0 };
+let keys = {};
+let auto = new URLSearchParams(location.search).get('auto') === '1';
+
+// ---------- audio (tiny WebAudio blips, best-effort) ----------
+let ac = null;
+function beep(freq, dur, type, vol) {
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type || 'sine'; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol || 0.08, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + dur);
+    o.connect(g); g.connect(ac.destination);
+    o.start(); o.stop(ac.currentTime + dur);
+  } catch (e) { /* silent without audio */ }
+}
+
+// ---------- helpers ----------
+function rand(a, b) { return a + Math.random() * (b - a); }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// ---------- drawing ----------
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#191238');
+  g.addColorStop(0.55, '#0d0b1e');
+  g.addColorStop(1, '#241433');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  // stars in the sky
+  ctx.fillStyle = 'rgba(255,255,255,.5)';
+  for (let i = 0; i < 46; i++) {
+    const sx = (i * 137.5) % W, sy = (i * 89.3) % 420;
+    const tw = 0.4 + 0.6 * Math.abs(Math.sin(time * 1.4 + i));
+    ctx.globalAlpha = tw * 0.7;
+    ctx.fillRect(sx, sy, 2.4, 2.4);
+  }
+  ctx.globalAlpha = 1;
+  // moon
+  ctx.fillStyle = '#ffe9a8';
+  ctx.beginPath(); ctx.arc(452, 96, 44, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f5d67b';
+  ctx.beginPath(); ctx.arc(438, 88, 10, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(462, 108, 7, 0, Math.PI * 2); ctx.fill();
+  // ground
+  ctx.fillStyle = '#2c1e4d';
+  ctx.fillRect(0, H - 64, W, 64);
+  ctx.fillStyle = '#3a2a63';
+  ctx.fillRect(0, H - 64, W, 6);
+}
+
+function drawStarShape(x, y, r, rot) {
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(rot);
+  ctx.fillStyle = '#ffd93b';
+  ctx.strokeStyle = '#ff9d00'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 === 0 ? r : r * 0.45;
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    ctx[i === 0 ? 'moveTo' : 'lineTo'](Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+function drawDrop(x, y, r) {
+  ctx.save();
+  ctx.translate(x, y);
+  const g = ctx.createLinearGradient(0, -r, 0, r);
+  g.addColorStop(0, '#7dd7ff'); g.addColorStop(1, '#2f7fe0');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(0, -r * 1.5);
+  ctx.quadraticCurveTo(r, 0, r * 0.75, r * 0.7);
+  ctx.quadraticCurveTo(0, r * 1.35, -r * 0.75, r * 0.7);
+  ctx.quadraticCurveTo(-r, 0, 0, -r * 1.5);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawCat() {
+  const x = cat.x, y = cat.y, bob = Math.sin(time * 6) * 2;
+  ctx.save();
+  ctx.translate(x, y + bob);
+  if (shake > 0) ctx.translate(rand(-4, 4), rand(-3, 3));
+  // tail
+  ctx.strokeStyle = '#ff9f43'; ctx.lineWidth = 12; ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-34, 18);
+  ctx.quadraticCurveTo(-62, 6, -56, -22 - Math.sin(time * 4) * 6);
+  ctx.stroke();
+  // body
+  ctx.fillStyle = '#ff9f43';
+  ctx.beginPath(); ctx.ellipse(0, 12, 46, 32, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffb85e';
+  ctx.beginPath(); ctx.ellipse(0, 22, 30, 16, 0, 0, Math.PI * 2); ctx.fill();
+  // stripes
+  ctx.strokeStyle = '#e8892b'; ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(-24, -8); ctx.lineTo(-14, -2);
+  ctx.moveTo(0, -12); ctx.lineTo(8, -4);
+  ctx.moveTo(24, -8); ctx.lineTo(16, -2);
+  ctx.stroke();
+  // ears
+  ctx.fillStyle = '#ff9f43';
+  ctx.beginPath(); ctx.moveTo(-30, -14); ctx.lineTo(-38, -44); ctx.lineTo(-12, -26); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(30, -14); ctx.lineTo(38, -44); ctx.lineTo(12, -26); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffb6c9';
+  ctx.beginPath(); ctx.moveTo(-29, -20); ctx.lineTo(-34, -36); ctx.lineTo(-18, -26); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(29, -20); ctx.lineTo(34, -36); ctx.lineTo(18, -26); ctx.closePath(); ctx.fill();
+  // head
+  ctx.fillStyle = '#ff9f43';
+  ctx.beginPath(); ctx.arc(0, -12, 34, 0, Math.PI * 2); ctx.fill();
+  // eyes
+  const look = clamp((cat.tx - cat.x) / 40, -1, 1) * 3;
+  ctx.fillStyle = '#1d1d2b';
+  ctx.beginPath(); ctx.arc(-13 + look, -16, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(13 + look, -16, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(-11 + look, -18, 1.8, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(15 + look, -18, 1.8, 0, Math.PI * 2); ctx.fill();
+  // nose + mouth
+  ctx.fillStyle = '#ff6b81';
+  ctx.beginPath(); ctx.moveTo(-6, -6); ctx.lineTo(6, -6); ctx.lineTo(0, 0); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#7a4a12'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(-6, 8, -12, 6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(6, 8, 12, 6); ctx.stroke();
+  // whiskers
+  ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-28, -8); ctx.lineTo(-52, -12);
+  ctx.moveTo(-28, -2); ctx.lineTo(-50, 2);
+  ctx.moveTo(28, -8); ctx.lineTo(52, -12);
+  ctx.moveTo(28, -2); ctx.lineTo(50, 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawHUD() {
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = 'bold 34px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('⭐ ' + score, 22, 18);
+  ctx.font = 'bold 22px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#ffd93b';
+  ctx.fillText('LEVEL ' + level, 22, 60);
+  if (combo >= 3) {
+    ctx.fillStyle = '#ff9de2';
+    ctx.fillText('COMBO ×' + combo, 22, 92);
+  }
+  // lives as hearts, top right
+  ctx.font = '30px sans-serif';
+  ctx.textAlign = 'right';
+  let hearts = '';
+  for (let i = 0; i < 3; i++) hearts += i < lives ? '❤️' : '🖤';
+  ctx.fillText(hearts, W - 18, 16);
+  ctx.textAlign = 'left';
+}
+
+function drawCenter(text, sub, y, color) {
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 64px "Trebuchet MS", sans-serif';
+  ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 18;
+  ctx.fillStyle = color || '#fff';
+  ctx.fillText(text, W / 2, y);
+  ctx.shadowBlur = 0;
+  if (sub) {
+    ctx.font = '26px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#e8e4ff';
+    const lines = sub.split('\n');
+    lines.forEach((ln, i) => ctx.fillText(ln, W / 2, y + 58 + i * 36));
+  }
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+}
+
+function drawTitle() {
+  ctx.fillStyle = 'rgba(10,6,28,.55)';
+  ctx.fillRect(0, 0, W, H);
+  drawStarShape(W / 2, 250, 54, time * 0.4);
+  drawCenter('STAR CATCHER', '🐱 CAT', 380, '#ffd93b');
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Catch the stars. Dodge the rain.', W / 2, 470);
+  ctx.font = '24px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#cfc8ff';
+  ctx.fillText('⭐ star = +10 points', W / 2, 540);
+  ctx.fillText('💧 raindrop = −1 life (you have 3)', W / 2, 578);
+  ctx.fillText('Every 10 stars: faster. Level up!', W / 2, 616);
+  const pulse = 0.65 + 0.35 * Math.sin(time * 4);
+  ctx.globalAlpha = pulse;
+  ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#7dffb2';
+  ctx.fillText('▶ PRESS SPACE OR TAP TO PLAY', W / 2, 700);
+  ctx.globalAlpha = 1;
+  ctx.font = '20px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,.6)';
+  ctx.fillText('Built from ONE prompt by an AI agent', W / 2, 770);
+  ctx.fillText('on make.fun', W / 2, 800);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+}
+
+function drawOver() {
+  ctx.fillStyle = 'rgba(10,6,28,.62)';
+  ctx.fillRect(0, 0, W, H);
+  drawCenter('GAME OVER', null, 360, '#ff6b81');
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 44px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#ffd93b';
+  ctx.fillText('SCORE  ' + score, W / 2, 450);
+  ctx.font = '28px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Level reached: ' + level + '   •   Stars caught: ' + caught, W / 2, 512);
+  if (score >= best && score > 0) {
+    ctx.fillStyle = '#7dffb2';
+    ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
+    ctx.fillText('★ NEW BEST! ★', W / 2, 566);
+  } else {
+    ctx.fillStyle = '#cfc8ff';
+    ctx.fillText('Best: ' + best, W / 2, 566);
+  }
+  const pulse = 0.65 + 0.35 * Math.sin(time * 4);
+  ctx.globalAlpha = pulse;
+  ctx.font = 'bold 28px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#7dffb2';
+  ctx.fillText('PRESS R OR TAP TO PLAY AGAIN', W / 2, 650);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+}
+
+// ---------- gameplay ----------
+function reset() {
+  score = 0; lives = 3; level = 1; caught = 0; combo = 0;
+  stars = []; drops = []; parts = []; floats = [];
+  cat.x = W / 2; cat.tx = W / 2;
+  spawnT = 0;
+}
+
+function startGame() {
+  reset();
+  state = 'playing';
+  beep(660, 0.12, 'square', 0.06);
+  beep(880, 0.15, 'square', 0.06);
+}
+
+function spawn() {
+  const speedBase = 150 + level * 32;
+  if (Math.random() < 0.62) {
+    stars.push({ x: rand(30, W - 30), y: -30, r: rand(16, 22),
+                 vy: rand(speedBase * 0.8, speedBase * 1.15), rot: rand(0, 6.28), vr: rand(-1.5, 1.5) });
+  } else {
+    drops.push({ x: rand(24, W - 24), y: -30, r: rand(13, 17),
+                 vy: rand(speedBase * 1.0, speedBase * 1.35) });
+  }
+}
+
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    parts.push({ x, y, vx: rand(-160, 160), vy: rand(-220, 40),
+                 life: rand(0.35, 0.7), max: 0.7, color, r: rand(2, 5) });
+  }
+}
+
+function addFloat(x, y, text, color) {
+  floats.push({ x, y, text, color, life: 0.9 });
+}
+
+function hitStar(s) {
+  caught++; combo++;
+  const pts = 10 + Math.min(combo - 1, 5) * 2;
+  score += pts;
+  addFloat(s.x, s.y, '+' + pts, '#ffd93b');
+  burst(s.x, s.y, '#ffd93b', 10);
+  beep(520 + Math.min(combo, 8) * 60, 0.09, 'sine', 0.09);
+  if (caught % 10 === 0) {
+    level++;
+    addFloat(W / 2, 300, 'LEVEL ' + level + ' — FASTER!', '#ff9de2');
+    beep(880, 0.15, 'square', 0.07);
+    setTimeout(() => beep(1174, 0.18, 'square', 0.07), 120);
+  }
+}
+
+function hitDrop(d) {
+  lives--; combo = 0; flash = 0.35; shake = 0.35;
+  addFloat(d.x, d.y, 'OUCH!', '#7dd7ff');
+  burst(d.x, d.y, '#7dd7ff', 12);
+  beep(180, 0.25, 'sawtooth', 0.08);
+  if (lives <= 0) {
+    state = 'over';
+    best = Math.max(best, score);
+    beep(330, 0.3, 'sawtooth', 0.07);
+    setTimeout(() => beep(220, 0.4, 'sawtooth', 0.07), 200);
+  }
+}
+
+function autopilot() {
+  // Demo driver: chase the lowest star, sidestep drops in the way.
+  let target = null;
+  for (const s of stars) if (!target || s.y > target.y) target = s;
+  if (target) {
+    let tx = target.x;
+    for (const d of drops) {
+      if (d.y > H - 320 && Math.abs(d.x - tx) < 46) tx += d.x < tx ? 60 : -60;
+    }
+    cat.tx = clamp(tx, 46, W - 46);
+  }
+}
+
+function update(dt) {
+  time += dt;
+  if (flash > 0) flash -= dt;
+  if (shake > 0) shake -= dt;
+
+  // cat movement
+  const speed = 620;
+  if (keys['ArrowLeft'] || keys['a'] || keys['A']) cat.tx -= speed * dt;
+  if (keys['ArrowRight'] || keys['d'] || keys['D']) cat.tx += speed * dt;
+  cat.tx = clamp(cat.tx, 46, W - 46);
+  if (auto && state === 'playing') autopilot();
+  cat.x += (cat.tx - cat.x) * Math.min(1, dt * 14);
+
+  if (state !== 'playing') return;
+
+  spawnT -= dt;
+  if (spawnT <= 0) {
+    spawn();
+    spawnT = rand(0.32, 0.62) / (1 + level * 0.06);
+  }
+  const cy = cat.y, ch = cat.h / 2;
+  for (let i = stars.length - 1; i >= 0; i--) {
+    const s = stars[i];
+    s.y += s.vy * dt; s.rot += s.vr * dt;
+    if (s.y > H + 30) { stars.splice(i, 1); combo = 0; continue; }
+    if (Math.abs(s.x - cat.x) < 52 && s.y > cy - ch - 10 && s.y < cy + ch + 16) {
+      hitStar(s);
+      stars.splice(i, 1);
+    }
+  }
+  for (let i = drops.length - 1; i >= 0; i--) {
+    const d = drops[i];
+    d.y += d.vy * dt;
+    if (d.y > H + 30) { drops.splice(i, 1); continue; }
+    if (Math.abs(d.x - cat.x) < 46 && d.y > cy - ch - 6 && d.y < cy + ch + 14) {
+      hitDrop(d);
+      drops.splice(i, 1);
+    }
+  }
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 420 * dt; p.life -= dt;
+    if (p.life <= 0) parts.splice(i, 1);
+  }
+  for (let i = floats.length - 1; i >= 0; i--) {
+    const f = floats[i];
+    f.y -= 46 * dt; f.life -= dt;
+    if (f.life <= 0) floats.splice(i, 1);
+  }
+}
+
+function render() {
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-5, 5), rand(-4, 4));
+  drawBackground();
+  for (const s of stars) drawStarShape(s.x, s.y, s.r, s.rot);
+  for (const d of drops) drawDrop(d.x, d.y, d.r);
+  for (const p of parts) {
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  if (state !== 'title') drawCat(); // title screen keeps its own layout: no cat under the text
+  for (const f of floats) {
+    ctx.globalAlpha = clamp(f.life / 0.9, 0, 1);
+    ctx.font = 'bold 26px "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
+  if (state === 'playing' || state === 'over') drawHUD();
+  if (state === 'title') drawTitle();
+  if (state === 'over') drawOver();
+  if (flash > 0) {
+    ctx.fillStyle = 'rgba(255,60,60,' + (flash * 0.9) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+  ctx.restore();
+}
+
+// ---------- loop ----------
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------- input ----------
+function pointerToX(e) {
+  const r = cv.getBoundingClientRect();
+  const cx = (e.touches ? e.touches[0].clientX : e.clientX);
+  return clamp((cx - r.left) / r.width * W, 46, W - 46);
+}
+window.addEventListener('keydown', (e) => {
+  keys[e.key] = true;
+  if (e.key === ' ' || e.key === 'Enter') {
+    e.preventDefault();
+    if (state !== 'playing') startGame();
+  }
+  if ((e.key === 'r' || e.key === 'R') && state === 'over') startGame();
+  if (e.key.startsWith('Arrow')) e.preventDefault();
+});
+window.addEventListener('keyup', (e) => { keys[e.key] = false; });
+cv.addEventListener('pointermove', (e) => { cat.tx = pointerToX(e); });
+cv.addEventListener('pointerdown', (e) => {
+  cat.tx = pointerToX(e);
+  if (state !== 'playing') startGame();
+});
+window.__game = {
+  state: () => state,
+  score: () => score,
+  lives: () => lives,
+  level: () => level,
+  start: startGame
+};
+</script>
+</body>
+</html>
